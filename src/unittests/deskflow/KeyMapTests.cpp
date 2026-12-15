@@ -8,6 +8,8 @@
 
 #include "deskflow/KeyMap.h"
 
+#include <algorithm>
+
 using namespace deskflow;
 using KeyItemList = KeyMap::KeyItemList;
 using KeyEntryList = std::vector<KeyItemList>;
@@ -181,6 +183,126 @@ void KeyMapTests::mapkey()
   desiredMask = KeyModifierControl;
   result = keyMap.mapKey(strokes, kKeySetModifiers, 1, activeModifiers, currentState, desiredMask, false, "en");
   QVERIFY(result == nullptr);
+}
+
+namespace {
+
+// buttons of a Windows key map where AltGr (Ctrl+Alt) + E gives é
+const KeyButton kButtonControlL = 0x01d;
+const KeyButton kButtonAltL = 0x038;
+const KeyButton kButtonAltR = 0x138;
+const KeyButton kButtonE = 0x012;
+const KeyID kKeyEAcute = 0x00e9;
+
+KeyMap::KeyItem makeModifierItem(KeyID id, KeyButton button, KeyModifierMask generates)
+{
+  KeyMap::KeyItem item;
+  item.m_id = id;
+  item.m_button = button;
+  item.m_generates = generates;
+  return item;
+}
+
+void addWindowsAltGrKeys(KeyMap &keyMap)
+{
+  keyMap.addKeyEntry(makeModifierItem(kKeyControl_L, kButtonControlL, KeyModifierControl));
+  keyMap.addKeyEntry(makeModifierItem(kKeyAlt_L, kButtonAltL, KeyModifierAlt));
+  keyMap.addKeyEntry(makeModifierItem(kKeyAlt_R, kButtonAltR, KeyModifierAlt));
+
+  KeyMap::KeyItem item;
+  item.m_button = kButtonE;
+  item.m_sensitive = KeyModifierShift | KeyModifierCapsLock | KeyModifierControl | KeyModifierAlt;
+  item.m_id = 'e';
+  keyMap.addKeyEntry(item);
+  item.m_id = kKeyEAcute;
+  item.m_required = KeyModifierControl | KeyModifierAlt;
+  keyMap.addKeyEntry(item);
+  keyMap.finish();
+}
+
+bool hasKeystroke(const KeyMap::Keystrokes &keys, KeyButton button, bool press)
+{
+  return std::any_of(keys.begin(), keys.end(), [button, press](const KeyMap::Keystroke &key) {
+    return key.m_type == KeyMap::Keystroke::KeyType::Button && key.m_data.m_button.m_button == button &&
+           key.m_data.m_button.m_press == press;
+  });
+}
+
+} // namespace
+
+void KeyMapTests::mapKey_ctrlAltLevelWithCtrlAltDown_keepsCtrlAndAlt()
+{
+  // a Windows server sends AltGr (left Ctrl + right Alt) as modifier key
+  // presses, then the AltGr character with Ctrl+Alt cleared from the mask.
+  KeyMap keyMap;
+  addWindowsAltGrKeys(keyMap);
+
+  KeyMap::ModifierToKeys activeModifiers;
+  activeModifiers.emplace(KeyModifierControl, makeModifierItem(kKeyControl_L, kButtonControlL, KeyModifierControl));
+  activeModifiers.emplace(KeyModifierAlt, makeModifierItem(kKeyAlt_R, kButtonAltR, KeyModifierAlt));
+  KeyModifierMask currentState = KeyModifierControl | KeyModifierAlt;
+
+  KeyMap::Keystrokes keys;
+  const auto *item = keyMap.mapKey(keys, kKeyEAcute, 0, activeModifiers, currentState, 0, false, "");
+
+  QVERIFY(item != nullptr);
+  QCOMPARE(item->m_button, kButtonE);
+  QVERIFY(hasKeystroke(keys, kButtonE, true));
+  // releasing either one would turn AltGr into plain Alt or Ctrl
+  QVERIFY(!hasKeystroke(keys, kButtonControlL, false));
+  QVERIFY(!hasKeystroke(keys, kButtonAltR, false));
+  QCOMPARE(currentState, static_cast<KeyModifierMask>(KeyModifierControl | KeyModifierAlt));
+}
+
+void KeyMapTests::mapKey_ctrlAltLevelWithNothingDown_pressesCtrlAndAlt()
+{
+  // a server with a real AltGr modifier (e.g. Linux) sends the AltGr
+  // character with AltGr in the mask, which a Windows client turns into
+  // Ctrl+Alt.
+  KeyMap keyMap;
+  addWindowsAltGrKeys(keyMap);
+
+  KeyMap::ModifierToKeys activeModifiers;
+  KeyModifierMask currentState = 0;
+
+  KeyMap::Keystrokes keys;
+  const auto *item =
+      keyMap.mapKey(keys, kKeyEAcute, 0, activeModifiers, currentState, KeyModifierControl | KeyModifierAlt, false, "");
+
+  QVERIFY(item != nullptr);
+  QCOMPARE(item->m_button, kButtonE);
+  QVERIFY(hasKeystroke(keys, kButtonControlL, true));
+  QVERIFY(hasKeystroke(keys, kButtonAltL, true) || hasKeystroke(keys, kButtonAltR, true));
+  QVERIFY(hasKeystroke(keys, kButtonE, true));
+}
+
+void KeyMapTests::mapKey_rightAltAndAltGrShareOneButton_bothResolveToRightAlt()
+{
+  // MSWindowsKeyState registers VK_RMENU twice: as AltGr (for servers that
+  // send kKeyAltGr) and as Alt_R (for servers that send right Alt).
+  KeyMap keyMap;
+  KeyMap::KeyItem item;
+  item.m_button = kButtonAltR;
+  item.m_id = kKeyAltGr;
+  KeyMap::initModifierKey(item);
+  keyMap.addKeyEntry(item);
+  item.m_id = kKeyAlt_R;
+  KeyMap::initModifierKey(item);
+  keyMap.addKeyEntry(item);
+  keyMap.finish();
+
+  for (const KeyID id : {kKeyAlt_R, kKeyAltGr}) {
+    KeyMap::ModifierToKeys activeModifiers;
+    KeyModifierMask currentState = 0;
+    KeyMap::Keystrokes keys;
+
+    const auto *mapped = keyMap.mapKey(keys, id, 0, activeModifiers, currentState, 0, false, "");
+
+    QVERIFY(mapped != nullptr);
+    QCOMPARE(mapped->m_id, id);
+    QCOMPARE(mapped->m_button, kButtonAltR);
+    QVERIFY(hasKeystroke(keys, kButtonAltR, true));
+  }
 }
 
 void KeyMapTests::parseModifiers_plusKey_keepsPlusAsKey()

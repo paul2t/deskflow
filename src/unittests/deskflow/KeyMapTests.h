@@ -21,6 +21,9 @@ private Q_SLOTS:
   void findBestKey_noRequiredDown_cannotMatch();
   void isCommand();
   void mapkey();
+  void mapKey_ctrlAltLevelWithCtrlAltDown_keepsCtrlAndAlt();
+  void mapKey_ctrlAltLevelWithNothingDown_pressesCtrlAndAlt();
+  void mapKey_rightAltAndAltGrShareOneButton_bothResolveToRightAlt();
   void parseModifiers_plusKey_keepsPlusAsKey();
   void parseKey_plusSymbol_parsesAsAsciiKey();
 
